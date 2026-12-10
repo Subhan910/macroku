@@ -1121,6 +1121,219 @@ jobs:
               }
           }
           EOF_FILE
+          cat > app/src/main/java/id/makroku/app/Console.java <<'EOF_FILE'
+          package id.makroku.app;
+
+          import android.content.Context;
+          import android.graphics.Typeface;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.WindowManager;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          /** Konsol log melayang: menampilkan tiap tindakan yang dijalankan makro, dengan kontrol gulir/hapus/berhenti/mulai. */
+          final class Console {
+              private final Overlay ov;
+              private final Context c;
+              private LinearLayout root;
+              private ScrollView sv;
+              private TextView body, stopBtn;
+              private WindowManager.LayoutParams lp;
+              private boolean attached;
+
+              Console(Overlay ov) {
+                  this.ov = ov;
+                  this.c = ov.svc;
+              }
+
+              boolean isOpen() {
+                  return attached;
+              }
+
+              private TextView txt(String s, int color, View.OnClickListener l) {
+                  TextView t = UI.tv(c, s, 14, color);
+                  t.setTypeface(Typeface.DEFAULT_BOLD);
+                  t.setGravity(Gravity.CENTER);
+                  t.setPadding(UI.dp(c, 12), UI.dp(c, 12), UI.dp(c, 12), UI.dp(c, 12));
+                  t.setBackground(UI.ripple(null));
+                  t.setClickable(true);
+                  t.setOnClickListener(l);
+                  return t;
+              }
+
+              void open() {
+                  if (attached) return;
+                  int[] sc = ov.screen();
+                  root = UI.vbox(c);
+                  root.setBackgroundColor(0xF2212121);
+                  LinearLayout bar = UI.hbox(c);
+                  bar.addView(txt("TUTUP", UI.PURPLE, new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          close();
+                      }
+                  }));
+                  bar.addView(new View(c), UI.lpw(1));
+                  bar.addView(txt("▲", UI.PURPLE, new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          sv.smoothScrollBy(0, -sv.getHeight() * 3 / 4);
+                      }
+                  }));
+                  bar.addView(txt("▼", UI.PURPLE, new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          sv.smoothScrollBy(0, sv.getHeight() * 3 / 4);
+                      }
+                  }));
+                  bar.addView(txt("✕", UI.TEXT, new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          ov.clearLog();
+                      }
+                  }));
+                  bar.addView(new View(c), UI.lpw(1));
+                  stopBtn = txt("BERHENTI", UI.MUTED, new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          ov.svc.engine.stop();
+                      }
+                  });
+                  bar.addView(stopBtn);
+                  bar.addView(txt("GO", UI.PURPLE, new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          ov.startOrResume();
+                      }
+                  }));
+                  root.addView(bar, UI.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  sv = new ScrollView(c);
+                  body = UI.tv(c, "", 12, 0xFFE0E0E0);
+                  body.setTypeface(Typeface.MONOSPACE);
+                  body.setPadding(UI.dp(c, 12), UI.dp(c, 4), UI.dp(c, 12), UI.dp(c, 12));
+                  sv.addView(body, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  root.addView(sv, UI.lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+                  ((LinearLayout.LayoutParams) sv.getLayoutParams()).weight = 1;
+                  // di bagian bawah layar dan cukup pendek supaya tidak menutupi tombol aplikasi yang sedang diuji
+                  int h = Math.max(UI.dp(c, 170), sc[1] * 30 / 100);
+                  lp = ov.lp(ViewGroup.LayoutParams.MATCH_PARENT, h, Overlay.FLAGS);
+                  lp.x = 0;
+                  lp.y = Math.max(0, sc[1] - h - UI.navBarHeight(c));
+                  attached = ov.add(root, lp);
+                  refresh();
+              }
+
+              void close() {
+                  if (attached) ov.remove(root);
+                  attached = false;
+                  root = null;
+              }
+
+              void setHidden(boolean h) {
+                  if (root != null) root.setVisibility(h ? View.INVISIBLE : View.VISIBLE);
+              }
+
+              /** Isi ulang teks log dan gulir ke bawah. */
+              void refresh() {
+                  if (!attached || body == null) return;
+                  body.setText("> " + ov.logText());
+                  stopBtn.setTextColor(ov.svc.engine.state() == MacroEngine.IDLE ? UI.MUTED : UI.TEXT);
+                  sv.post(new Runnable() {
+                      @Override
+                      public void run() {
+                          sv.fullScroll(View.FOCUS_DOWN);
+                      }
+                  });
+              }
+          }
+          EOF_FILE
+          cat > app/src/main/java/id/makroku/app/DebugView.java <<'EOF_FILE'
+          package id.makroku.app;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.view.View;
+
+          import java.util.ArrayList;
+
+          /** Lapisan layar penuh yang menggambar kotak area pencarian dan hasil deteksi sesaat (untuk menyunting). */
+          final class DebugView extends View {
+              private static final long AREA_MS = 700, HIT_MS = 1100;
+
+              private static final class M {
+                  final int[] r;
+                  final int color;
+                  final long until;
+
+                  M(int[] r, int color, long until) {
+                      this.r = r;
+                      this.color = color;
+                      this.until = until;
+                  }
+              }
+
+              private final ArrayList<M> ms = new ArrayList<M>();
+              private final Paint p = new Paint();
+              private final Runnable tick = new Runnable() {
+                  @Override
+                  public void run() {
+                      invalidate();
+                  }
+              };
+
+              DebugView(Context c) {
+                  super(c);
+                  p.setAntiAlias(true);
+                  p.setStyle(Paint.Style.STROKE);
+              }
+
+              void add(int[] area, int[] hit) {
+                  long now = System.currentTimeMillis();
+                  synchronized (ms) {
+                      if (area != null) ms.add(new M(area, 0xFF00B8FF, now + AREA_MS));
+                      if (hit != null) ms.add(new M(hit, 0xFF00E676, now + HIT_MS));
+                      if (ms.size() > 40) ms.subList(0, ms.size() - 40).clear();
+                  }
+                  invalidate();
+              }
+
+              void clear() {
+                  synchronized (ms) {
+                      ms.clear();
+                  }
+                  invalidate();
+              }
+
+              boolean empty() {
+                  long now = System.currentTimeMillis();
+                  synchronized (ms) {
+                      for (M m : ms) if (m.until > now) return false;
+                  }
+                  return true;
+              }
+
+              @Override
+              protected void onDraw(Canvas cv) {
+                  float d = getResources().getDisplayMetrics().density;
+                  long now = System.currentTimeMillis();
+                  boolean more = false;
+                  synchronized (ms) {
+                      for (int i = ms.size() - 1; i >= 0; i--) if (ms.get(i).until <= now) ms.remove(i);
+                      for (M m : ms) {
+                          p.setColor(m.color);
+                          p.setStrokeWidth((m.color == 0xFF00E676 ? 3f : 2f) * d);
+                          cv.drawRect(m.r[0], m.r[1], m.r[2], m.r[3], p);
+                          more = true;
+                      }
+                  }
+                  if (more) postDelayed(tick, 60);
+              }
+          }
+          EOF_FILE
           cat > app/src/main/java/id/makroku/app/Device.java <<'EOF_FILE'
           package id.makroku.app;
 
@@ -1937,31 +2150,56 @@ jobs:
                   return t;
               }
 
-              private static View typeRow(final Overlay ov, final Dlg d, String icon, String label, String sub, final Runnable pick) {
+              /** Satu sel kotak: ikon di atas, nama di bawah. Ketuk memilih; tekan lama menampilkan keterangan. */
+              private static View cell(final Overlay ov, final Dlg d, String icon, final String label, final String sub, final Runnable pick) {
                   Context c = ov.svc;
-                  LinearLayout row = UI.hbox(c);
-                  row.setPadding(0, UI.dp(c, 9), UI.dp(c, 6), UI.dp(c, 9));
-                  row.setBackground(UI.ripple(null));
-                  row.setClickable(true);
-                  TextView ic = UI.tv(c, icon, 20, UI.PURPLE);
+                  LinearLayout box = UI.vbox(c);
+                  box.setGravity(Gravity.CENTER);
+                  box.setPadding(UI.dp(c, 6), UI.dp(c, 12), UI.dp(c, 6), UI.dp(c, 10));
+                  box.setBackground(UI.ripple(UI.round(c, UI.SURF2, 10)));
+                  box.setClickable(true);
+                  TextView ic = UI.tv(c, icon, 24, UI.PURPLE);
                   ic.setGravity(Gravity.CENTER);
-                  row.addView(ic, UI.lp(UI.dp(c, 40), ViewGroup.LayoutParams.WRAP_CONTENT));
-                  LinearLayout col = UI.vbox(c);
-                  col.addView(UI.tv(c, label, 16, UI.TEXT));
-                  if (sub != null && sub.length() > 0) {
-                      TextView s = UI.tv(c, sub, 12, UI.MUTED);
-                      s.setMaxLines(2);
-                      col.addView(s);
-                  }
-                  row.addView(col, UI.lpw(1));
-                  row.setOnClickListener(new View.OnClickListener() {
+                  box.addView(ic, UI.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  TextView t = UI.tv(c, label, 14, UI.TEXT);
+                  t.setGravity(Gravity.CENTER);
+                  t.setPadding(0, UI.dp(c, 4), 0, 0);
+                  box.addView(t, UI.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  box.setOnClickListener(new View.OnClickListener() {
                       @Override
                       public void onClick(View v) {
                           d.dismiss();
                           pick.run();
                       }
                   });
-                  return row;
+                  if (sub != null && sub.length() > 0) {
+                      box.setOnLongClickListener(new View.OnLongClickListener() {
+                          @Override
+                          public boolean onLongClick(View v) {
+                              ov.toast(label + ": " + sub);
+                              return true;
+                          }
+                      });
+                  }
+                  return box;
+              }
+
+              /** Susun sel menjadi kotak 2 kolom. */
+              private static void addGrid(Context c, LinearLayout into, List<View> cells) {
+                  for (int i = 0; i < cells.size(); i += 2) {
+                      LinearLayout row = UI.hbox(c);
+                      for (int k = 0; k < 2; k++) {
+                          LinearLayout.LayoutParams lp = UI.lpw(1);
+                          lp.topMargin = UI.dp(c, 6);
+                          lp.leftMargin = k == 0 ? 0 : UI.dp(c, 6);
+                          if (i + k < cells.size()) {
+                              row.addView(cells.get(i + k), lp);
+                          } else {
+                              row.addView(new View(c), lp);
+                          }
+                      }
+                      into.addView(row);
+                  }
               }
 
               private static String firstLine(String s) {
@@ -1974,18 +2212,22 @@ jobs:
                   final Dlg d = new Dlg(ov.env);
                   LinearLayout box = UI.vbox(c);
                   for (int cat = 0; cat < Cat.NAMES.length; cat++) {
-                      box.addView(header(c, Cat.NAMES[cat]));
+                      ArrayList<View> cells = new ArrayList<View>();
                       for (final ActionType t : ActionType.values()) {
                           if (t.cat != cat) continue;
-                          box.addView(typeRow(ov, d, t.icon, t.label, firstLine(t.desc), new Runnable() {
+                          cells.add(cell(ov, d, t.icon, t.label, firstLine(t.desc), new Runnable() {
                               @Override
                               public void run() {
                                   cb.run(t);
                               }
                           }));
                       }
+                      if (cells.isEmpty()) continue;
+                      box.addView(header(c, Cat.NAMES[cat]));
+                      addGrid(c, box, cells);
                   }
-                  d.title("Tindakan").help("Pilih jenis tindakan yang akan ditambahkan ke tugas ini. Tindakan dijalankan berurutan dari atas ke bawah.")
+                  d.title("Tindakan").help("Pilih jenis tindakan yang akan ditambahkan ke tugas ini. Tindakan dijalankan berurutan dari atas ke bawah. "
+                          + "Tekan lama sebuah kotak untuk melihat keterangannya.")
                           .body(box).neg("Batal", null).show();
               }
 
@@ -1995,23 +2237,28 @@ jobs:
                   final Dlg d = new Dlg(ov.env);
                   LinearLayout box = UI.vbox(c);
                   box.addView(header(c, CCat.NAMES[0]));
-                  box.addView(typeRow(ov, d, "∅", "Tanpa Kondisi", "Hapus semua kondisi dari tindakan ini.", new Runnable() {
+                  ArrayList<View> first = new ArrayList<View>();
+                  first.add(cell(ov, d, "∅", "Tanpa Kondisi", "Hapus semua kondisi dari tindakan ini.", new Runnable() {
                       @Override
                       public void run() {
                           cb.run(null);
                       }
                   }));
+                  addGrid(c, box, first);
                   for (int cat = 1; cat < CCat.NAMES.length; cat++) {
-                      box.addView(header(c, CCat.NAMES[cat]));
+                      ArrayList<View> cells = new ArrayList<View>();
                       for (final CondType t : CondType.values()) {
                           if (t.cat != cat) continue;
-                          box.addView(typeRow(ov, d, t.icon, t.label, null, new Runnable() {
+                          cells.add(cell(ov, d, t.icon, t.label, null, new Runnable() {
                               @Override
                               public void run() {
                                   cb.run(t);
                               }
                           }));
                       }
+                      if (cells.isEmpty()) continue;
+                      box.addView(header(c, CCat.NAMES[cat]));
+                      addGrid(c, box, cells);
                   }
                   d.title("Kondisi").help("Kondisi menentukan kapan sebuah tindakan dijalankan. Tindakan hanya jalan bila semua grup kondisinya benar.")
                           .body(box).neg("Batal", null).show();
@@ -2889,9 +3136,10 @@ jobs:
           /** Ikon vektor sederhana yang digambar sendiri (tidak bergantung pada font/emoji perangkat). */
           final class Icon extends View {
               static final int PLAY = 1, PLUS = 2, CLOSE = 3, CHECK = 4, COPY = 5, RESET = 6, COLLAPSE = 7,
-                      HELP = 8, MORE = 9, TEXT = 10, SPARK = 11;
+                      HELP = 8, MORE = 9, TEXT = 10, SPARK = 11, HAND = 12, HANDEDIT = 13, GEAR = 14, TOOLS = 15,
+                      TERM = 16, PAUSE = 17;
 
-              private final int kind;
+              private int kind;
               private final int color;
               private final String text;
               private final Paint paint = new Paint();
@@ -2907,6 +3155,24 @@ jobs:
                   this.color = color;
                   this.text = text;
                   paint.setAntiAlias(true);
+              }
+
+              /** Ganti jenis ikon (mis. Putar <-> Jeda) lalu gambar ulang. */
+              void setKind(int k) {
+                  if (k != kind) {
+                      kind = k;
+                      invalidate();
+                  }
+              }
+
+              private void hand(Canvas cv, float ox, float oy, float s) {
+                  paint.setStyle(Paint.Style.FILL);
+                  float r = s * 0.07f;
+                  cv.drawRoundRect(ox + s * 0.41f, oy + s * 0.14f, ox + s * 0.55f, oy + s * 0.60f, r, r, paint);
+                  cv.drawRoundRect(ox + s * 0.30f, oy + s * 0.44f, ox + s * 0.74f, oy + s * 0.82f, s * 0.10f, s * 0.10f, paint);
+                  cv.drawRoundRect(ox + s * 0.20f, oy + s * 0.50f, ox + s * 0.34f, oy + s * 0.70f, r, r, paint);
+                  cv.drawRoundRect(ox + s * 0.55f, oy + s * 0.38f, ox + s * 0.66f, oy + s * 0.56f, r, r, paint);
+                  cv.drawRoundRect(ox + s * 0.66f, oy + s * 0.42f, ox + s * 0.77f, oy + s * 0.60f, r, r, paint);
               }
 
               @Override
@@ -3006,6 +3272,62 @@ jobs:
                           paint.setTextSize(s * 0.42f);
                           paint.setTextAlign(Paint.Align.CENTER);
                           cv.drawText(text == null ? "" : text, ox + s * 0.5f, oy + s * 0.64f, paint);
+                          break;
+                      case HAND:
+                          hand(cv, ox, oy, s);
+                          break;
+                      case HANDEDIT:
+                          cv.save();
+                          cv.translate(ox - s * 0.07f, oy - s * 0.07f);
+                          hand(cv, 0f, 0f, s * 0.92f);
+                          cv.restore();
+                          paint.setStyle(Paint.Style.STROKE);
+                          paint.setStrokeWidth(Math.max(2f, s * 0.08f));
+                          cv.drawLine(ox + s * 0.66f, oy + s * 0.84f, ox + s * 0.86f, oy + s * 0.64f, paint);
+                          paint.setStyle(Paint.Style.FILL);
+                          path.reset();
+                          path.moveTo(ox + s * 0.58f, oy + s * 0.92f);
+                          path.lineTo(ox + s * 0.62f, oy + s * 0.80f);
+                          path.lineTo(ox + s * 0.70f, oy + s * 0.88f);
+                          path.close();
+                          cv.drawPath(path, paint);
+                          break;
+                      case GEAR: {
+                          float cx = ox + s * 0.5f, cy = oy + s * 0.5f;
+                          paint.setStyle(Paint.Style.STROKE);
+                          paint.setStrokeWidth(s * 0.13f);
+                          cv.drawCircle(cx, cy, s * 0.20f, paint);
+                          paint.setStyle(Paint.Style.FILL);
+                          for (int i = 0; i < 8; i++) {
+                              cv.save();
+                              cv.rotate(i * 45f, cx, cy);
+                              cv.drawRoundRect(cx - s * 0.06f, cy - s * 0.38f, cx + s * 0.06f, cy - s * 0.22f, s * 0.02f, s * 0.02f, paint);
+                              cv.restore();
+                          }
+                          break;
+                      }
+                      case TOOLS:
+                          paint.setStrokeWidth(Math.max(2f, s * 0.10f));
+                          cv.drawLine(ox + s * 0.26f, oy + s * 0.74f, ox + s * 0.66f, oy + s * 0.34f, paint);
+                          cv.drawLine(ox + s * 0.74f, oy + s * 0.74f, ox + s * 0.34f, oy + s * 0.34f, paint);
+                          paint.setStyle(Paint.Style.FILL);
+                          cv.drawCircle(ox + s * 0.70f, oy + s * 0.30f, s * 0.12f, paint);
+                          cv.drawRoundRect(ox + s * 0.20f, oy + s * 0.20f, ox + s * 0.40f, oy + s * 0.34f, s * 0.03f, s * 0.03f, paint);
+                          break;
+                      case TERM:
+                          paint.setStrokeWidth(Math.max(2f, s * 0.07f));
+                          cv.drawRoundRect(ox + s * 0.16f, oy + s * 0.22f, ox + s * 0.84f, oy + s * 0.78f, s * 0.08f, s * 0.08f, paint);
+                          path.reset();
+                          path.moveTo(ox + s * 0.30f, oy + s * 0.40f);
+                          path.lineTo(ox + s * 0.44f, oy + s * 0.50f);
+                          path.lineTo(ox + s * 0.30f, oy + s * 0.60f);
+                          cv.drawPath(path, paint);
+                          cv.drawLine(ox + s * 0.52f, oy + s * 0.62f, ox + s * 0.68f, oy + s * 0.62f, paint);
+                          break;
+                      case PAUSE:
+                          paint.setStyle(Paint.Style.FILL);
+                          cv.drawRoundRect(ox + s * 0.32f, oy + s * 0.26f, ox + s * 0.44f, oy + s * 0.74f, s * 0.03f, s * 0.03f, paint);
+                          cv.drawRoundRect(ox + s * 0.56f, oy + s * 0.26f, ox + s * 0.68f, oy + s * 0.74f, s * 0.03f, s * 0.03f, paint);
                           break;
                       default:
                           break;
@@ -3147,6 +3469,7 @@ jobs:
               Handler main;
               Overlay overlay;
               MacroEngine engine;
+              ScreenGuard guard;
 
               @Override
               protected void onServiceConnected() {
@@ -3168,9 +3491,17 @@ jobs:
                       @Override
                       public void onMessage(final String msg) {
                           toast(msg);
+                          main.post(new Runnable() {
+                              @Override
+                              public void run() {
+                                  if (overlay != null) overlay.log("! " + msg);
+                              }
+                          });
                       }
                   };
+                  guard = new ScreenGuard(this);
                   overlay = new Overlay(this);
+                  guard.apply();
               }
 
               @Override
@@ -3198,6 +3529,16 @@ jobs:
               private void shutdown() {
                   inst = null;
                   if (engine != null) engine.stop();
+                  final ScreenGuard g = guard;
+                  guard = null;
+                  if (g != null && main != null) {
+                      main.post(new Runnable() {
+                          @Override
+                          public void run() {
+                              g.destroy();
+                          }
+                      });
+                  }
                   final Overlay o = overlay;
                   overlay = null;
                   if (o != null && main != null) {
@@ -3364,6 +3705,11 @@ jobs:
                   void onMessage(String msg);
               }
 
+              /** Laporan per tindakan untuk konsol log. outcome: 0 = dilewati (syarat tidak terpenuhi), 1 = berhasil, 2 = gagal. */
+              public interface Steps {
+                  void onStep(Macro m, Task t, int idx, Action a, int outcome);
+              }
+
               private static final class Frame {
                   final Task task;
                   int pc;
@@ -3377,6 +3723,7 @@ jobs:
 
               private final Device dev;
               public volatile Listener listener;
+              public volatile Steps steps;
               private final Object lock = new Object();
               private volatile boolean stop;
               private volatile boolean paused;
@@ -3540,6 +3887,7 @@ jobs:
               }
 
               private void step(Macro m, Frame f, Action a) {
+                  final int idx = f.pc - 1; // pc sudah maju satu saat tindakan diambil
                   boolean run = condition(a);
                   boolean ok = false;
                   if (run) {
@@ -3551,6 +3899,14 @@ jobs:
                       }
                   }
                   results.put(a.id, run && ok);
+                  Steps sp = steps;
+                  if (sp != null && !stop) {
+                      try {
+                          sp.onStep(m, f.task, idx, a, !run ? 0 : (ok ? 1 : 2));
+                      } catch (RuntimeException e) {
+                          // pelaporan tidak boleh menghentikan makro
+                      }
+                  }
                   if (run && a.delay > 0 && !stop) sleep(a.delay);
               }
 
@@ -4725,6 +5081,8 @@ jobs:
                           {"Tips: matikan penghemat baterai", "Bila layanan sering berhenti sendiri, matikan Penghemat Baterai dan izinkan Makroku berjalan tanpa pembatasan di pengaturan baterai."},
                           {"Tips: Android 13 ke atas", "Aplikasi dari luar Play Store bisa dibatasi mengaktifkan Aksesibilitas. Buka Info Aplikasi Makroku, tekan ⋮ lalu “Izinkan pengaturan terbatas”."},
                           {"Tips: deteksi gambar, warna, dan teks", "Berikan izin tangkapan layar lewat tombol ⚡. Pilih “Seluruh layar” saat Android bertanya apa yang dibagikan."},
+                          {"Bilah kontrol saat makro berjalan", "Enam tombol: pegangan geser (✋), ▶/⏸ mulai atau jeda, ⚙ tampilkan lokasi dan hasil deteksi (kotak biru = area dipindai, hijau = ketemu), 🛠 Matikan Layar Otomatis, konsol log, dan ✕ berhenti/keluar. Konsol mencatat tiap tindakan beserta hasilnya (✓ berhasil, ✗ gagal, – dilewati); tombol GO di konsol menjalankan atau melanjutkan makro."},
+                          {"Matikan Layar Otomatis", "Tutup sensor proximity atau sensor cahaya dengan tangan sekitar satu detik untuk mengunci layar. Pada bagian Ketika Layar Mati kamu bisa memilih makro dihentikan, dijeda, atau dibiarkan. Fitur ini butuh Android 9 ke atas."},
                           {"Versi 1.0.0", "Panel editor melayang, klik, geser, klik gambar/teks/warna, grup kondisi, tugas bersarang, variabel, algoritma skala, tindakan kustom, ekspor dan impor makro."}
                   };
                   for (String[] it : items) {
@@ -4759,7 +5117,7 @@ jobs:
 
                   LinearLayout h = card();
                   h.addView(UI.tv(this, "Cara pakai", 17, UI.TEXT));
-                  TextView steps = UI.tv(this, "1. Tekan ⚡ dan berikan izin yang diminta.\n2. Buat makro dengan tombol +.\n3. Tekan MODE SUNTING, pilih tampilan, lalu buka aplikasi target.\n4. Di panel melayang, ketuk + untuk menambah tindakan (klik, geser, gambar, ...), atur lokasinya di layar, lalu Simpan lewat menu tombol biru.\n5. Tekan MODE BERMAIN, buka aplikasi target, tekan ▶.", 14, UI.MUTED);
+                  TextView steps = UI.tv(this, "1. Tekan ⚡ dan berikan izin yang diminta.\n2. Buat makro dengan tombol +.\n3. Tekan MODE SUNTING, pilih tampilan, lalu buka aplikasi target.\n4. Di panel melayang, ketuk + untuk menambah tindakan (klik, geser, gambar, ...), atur lokasinya di layar, lalu Simpan lewat menu tombol biru.\n5. Tekan MODE BERMAIN, buka aplikasi target, tekan ▶ di bilah kontrol. Gunakan ⚙ untuk melihat lokasi deteksi dan konsol untuk melihat log tindakan.", 14, UI.MUTED);
                   steps.setPadding(0, UI.dp(this, 4), 0, UI.dp(this, 8));
                   h.addView(steps);
                   col.addView(h);
@@ -5050,8 +5408,13 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
 
+          import java.text.SimpleDateFormat;
           import java.util.ArrayList;
+          import java.util.Date;
           import java.util.List;
+          import java.util.Locale;
+          import java.util.concurrent.CountDownLatch;
+          import java.util.concurrent.TimeUnit;
 
           /**
            * Jendela melayang yang dikelola layanan aksesibilitas:
@@ -5088,9 +5451,15 @@ jobs:
               private boolean panelOpen;
               private View fab, pill, menu;
               private WindowManager.LayoutParams fabLp, pillLp;
-              private TextView pillPlay, pillStop, pillClose;
+              private Icon pillPlay;
               private long menuClosedAt;
               private boolean hidden;
+              private final Console console;
+              private DebugView debugView;
+              private final ArrayList<String> log = new ArrayList<String>();
+              private final SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss", Locale.US);
+              private boolean logPending;
+              private int lastState = MacroEngine.IDLE;
 
               Overlay(MacroAccess s) {
                   svc = s;
@@ -5117,6 +5486,43 @@ jobs:
                   });
                   picker = new Picker(this);
                   panel = new Panel(this);
+                  console = new Console(this);
+                  Vision.marker = new Vision.Marker() {
+                      @Override
+                      public void mark(final int[] area, final int[] hit) {
+                          main.post(new Runnable() {
+                              @Override
+                              public void run() {
+                                  showMark(area, hit);
+                              }
+                          });
+                      }
+                  };
+                  Vision.beforeShot = new Runnable() {
+                      @Override
+                      public void run() {
+                          clearMarksForShot();
+                      }
+                  };
+                  svc.engine.steps = new MacroEngine.Steps() {
+                      @Override
+                      public void onStep(Macro m, Task t, int idx, Action a, int outcome) {
+                          String title;
+                          try {
+                              title = ActionType.of(a.type).title(m, t, a);
+                          } catch (RuntimeException e) {
+                              title = a.type;
+                          }
+                          final String line = "[" + t.name + " #" + (idx + 1) + "] " + title
+                                  + (outcome == 1 ? "  ✓" : outcome == 2 ? "  ✗ gagal" : "  – dilewati");
+                          main.post(new Runnable() {
+                              @Override
+                              public void run() {
+                                  log(line);
+                              }
+                          });
+                      }
+                  };
               }
 
               // ------------------------------------------------------------------ utilitas jendela
@@ -5250,6 +5656,8 @@ jobs:
                   fab = null;
                   remove(pill);
                   pill = null;
+                  console.close();
+                  removeDebug();
                   mode = M_NONE;
                   panelOpen = false;
                   hidden = false;
@@ -5257,6 +5665,9 @@ jobs:
 
               void destroy() {
                   exit();
+                  Vision.marker = null;
+                  Vision.beforeShot = null;
+                  if (svc.engine != null) svc.engine.steps = null;
               }
 
               boolean editing() {
@@ -5279,6 +5690,14 @@ jobs:
               }
 
               void onEngineState(int s) {
+                  if (s != lastState) {
+                      if (s == MacroEngine.RUNNING) log(lastState == MacroEngine.PAUSED ? "▶ Dilanjutkan" : "▶ Makro dimulai");
+                      else if (s == MacroEngine.PAUSED) log("⏸ Dijeda");
+                      else log("■ Makro selesai");
+                      lastState = s;
+                  }
+                  if (svc.guard != null) svc.guard.apply();
+                  console.refresh();
                   if (mode == M_EDIT) {
                       if (s == MacroEngine.IDLE) {
                           remove(pill);
@@ -5303,7 +5722,7 @@ jobs:
 
               private void showFab() {
                   if (fab != null) return;
-                  Icon v = new Icon(svc, Icon.SPARK, 0xFFFFFFFF);
+                  Icon v = new Icon(svc, Icon.HANDEDIT, 0xFFFFFFFF);
                   v.setBackground(UI.oval(0xE61E88E5));
                   v.setPadding(d(10), d(10), d(10), d(10));
                   int s = d(52);
@@ -5385,6 +5804,24 @@ jobs:
                                   }
                               }
                           }),
+                          new Dlg.Item("⚙", "Pengaturan Deteksi", new Runnable() {
+                              public void run() {
+                                  closeMenu();
+                                  Tools.detection(Overlay.this);
+                              }
+                          }),
+                          new Dlg.Item("🛠", "Matikan Layar Otomatis", new Runnable() {
+                              public void run() {
+                                  closeMenu();
+                                  Tools.screen(Overlay.this);
+                              }
+                          }),
+                          new Dlg.Item(">_", "Konsol Log", new Runnable() {
+                              public void run() {
+                                  closeMenu();
+                                  toggleConsole();
+                              }
+                          }),
                           new Dlg.Item("◧", panel.detail ? "Tampilan: ganti ke Abstrak" : "Tampilan: ganti ke Detail", new Runnable() {
                               public void run() {
                                   closeMenu();
@@ -5436,7 +5873,7 @@ jobs:
               void saveNow() {
                   if (Session.macro != null && Store.save(svc, Session.macro)) {
                       Session.dirty = false;
-                      toast("Makro tersimpan");
+                      toast("Berhasil! Makro tersimpan");
                   } else {
                       toast("Gagal menyimpan makro");
                   }
@@ -5506,50 +5943,69 @@ jobs:
 
               // ------------------------------------------------------------------ kontrol bermain
 
-              private TextView pillBtn(String text, int color, View.OnClickListener l) {
-                  TextView t = UI.tv(svc, text, 20, UI.TEXT);
-                  t.setGravity(Gravity.CENTER);
-                  t.setBackground(UI.ripple(UI.oval(color)));
+              private Icon pillBtn(int kind, final Runnable r) {
+                  Icon t = new Icon(svc, kind, 0xFFFFFFFF);
+                  t.setBackground(UI.ripple(UI.oval(0xFF2979B8)));
+                  t.setPadding(d(8), d(8), d(8), d(8));
                   t.setClickable(true);
-                  t.setOnClickListener(l);
+                  t.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          r.run();
+                      }
+                  });
                   return t;
               }
 
+              /** Bilah kontrol: pegangan geser, mulai/jeda, pengaturan deteksi, alat layar, konsol, tutup. */
               private void showPill() {
                   if (pill != null) return;
                   LinearLayout row = UI.hbox(svc);
-                  row.setBackground(UI.round(svc, 0xEE303030, 28));
-                  row.setPadding(d(4), d(4), d(8), d(4));
-                  TextView grip = UI.tv(svc, "⋮⋮", 18, UI.MUTED);
-                  grip.setPadding(d(10), d(8), d(10), d(8));
-                  row.addView(grip);
-                  pillPlay = pillBtn("▶", 0xFF2E7D32, new View.OnClickListener() {
+                  row.setBackground(UI.round(svc, 0x66000000, 24));
+                  row.setPadding(d(3), d(3), d(3), d(3));
+                  Icon grip = new Icon(svc, Icon.HAND, 0xFFFFFFFF);
+                  grip.setBackground(UI.oval(0xFF2979B8));
+                  grip.setPadding(d(8), d(8), d(8), d(8));
+                  pillPlay = pillBtn(Icon.PLAY, new Runnable() {
                       @Override
-                      public void onClick(View v) {
-                          onPlayTap();
+                      public void run() {
+                          toggleRun();
                       }
                   });
-                  pillStop = pillBtn("■", 0xFFC62828, new View.OnClickListener() {
+                  Icon gear = pillBtn(Icon.GEAR, new Runnable() {
                       @Override
-                      public void onClick(View v) {
-                          svc.engine.stop();
+                      public void run() {
+                          Tools.detection(Overlay.this);
                       }
                   });
-                  pillClose = pillBtn("✕", 0xFF555555, new View.OnClickListener() {
+                  Icon tools = pillBtn(Icon.TOOLS, new Runnable() {
                       @Override
-                      public void onClick(View v) {
-                          exit();
+                      public void run() {
+                          Tools.screen(Overlay.this);
                       }
                   });
-                  int s = d(40);
-                  LinearLayout.LayoutParams bp = UI.lp(s, s);
-                  bp.leftMargin = d(4);
-                  row.addView(pillPlay, bp);
-                  row.addView(pillStop, new LinearLayout.LayoutParams(bp));
-                  row.addView(pillClose, new LinearLayout.LayoutParams(bp));
+                  Icon term = pillBtn(Icon.TERM, new Runnable() {
+                      @Override
+                      public void run() {
+                          toggleConsole();
+                      }
+                  });
+                  Icon close = pillBtn(Icon.CLOSE, new Runnable() {
+                      @Override
+                      public void run() {
+                          onPillClose();
+                      }
+                  });
+                  int s = d(36);
+                  View[] all = {grip, pillPlay, gear, tools, term, close};
+                  for (int i = 0; i < all.length; i++) {
+                      LinearLayout.LayoutParams bp = UI.lp(s, s);
+                      if (i > 0) bp.leftMargin = d(4);
+                      row.addView(all[i], bp);
+                  }
                   pillLp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, FLAGS);
                   int[] sc = screen();
-                  pillLp.x = prefs.getInt("px", Math.max(d(8), sc[0] / 2 - d(90)));
+                  pillLp.x = prefs.getInt("px", Math.max(d(8), sc[0] / 2 - d(120)));
                   pillLp.y = prefs.getInt("py", UI.statusBarHeight(svc) + d(8));
                   grip.setOnTouchListener(drag(row, pillLp, "p", null, null));
                   if (add(row, pillLp)) pill = row;
@@ -5557,23 +6013,127 @@ jobs:
 
               private void refreshPill() {
                   if (pill == null) return;
-                  int st = svc.engine.state();
-                  pillPlay.setText(st == MacroEngine.RUNNING ? "⏸" : "▶");
-                  pillStop.setVisibility(st == MacroEngine.IDLE ? View.GONE : View.VISIBLE);
-                  pillClose.setVisibility(st == MacroEngine.IDLE && mode == M_PLAY ? View.VISIBLE : View.GONE);
+                  pillPlay.setKind(svc.engine.state() == MacroEngine.RUNNING ? Icon.PAUSE : Icon.PLAY);
               }
 
-              private void onPlayTap() {
+              /** ✕ pada bilah: saat menyunting hanya menghentikan tes (kembali ke panel); saat bermain keluar. */
+              private void onPillClose() {
+                  if (mode == M_EDIT) svc.engine.stop();
+                  else exit();
+              }
+
+              /** Tombol ▶: mulai bila diam, jeda bila berjalan, lanjut bila dijeda. */
+              void toggleRun() {
+                  int st = svc.engine.state();
+                  if (st == MacroEngine.RUNNING) svc.engine.pause();
+                  else startOrResume();
+              }
+
+              /** Tombol GO di konsol dan ▶ di bilah: mulai bila diam, lanjutkan bila dijeda, abaikan bila sudah berjalan. */
+              void startOrResume() {
                   int st = svc.engine.state();
                   if (st == MacroEngine.IDLE) {
-                      Macro m = mode == M_EDIT ? Session.macro : Session.play;
+                      Macro m = mode == M_PLAY ? Session.play : Session.macro;
+                      if (m == null) m = Session.play;
                       if (m == null || !svc.engine.start(m)) {
                           toast("Makro masih kosong. Tambahkan tindakan lewat Mode Sunting.");
                       }
-                  } else if (st == MacroEngine.RUNNING) {
-                      svc.engine.pause();
-                  } else {
+                  } else if (st == MacroEngine.PAUSED) {
                       svc.engine.resume();
+                  }
+              }
+
+              // ------------------------------------------------------------------ konsol log
+
+              void log(String line) {
+                  log.add(clock.format(new Date()) + " " + line);
+                  while (log.size() > 400) log.remove(0);
+                  if (console.isOpen() && !logPending) {
+                      logPending = true;
+                      main.postDelayed(new Runnable() {
+                          @Override
+                          public void run() {
+                              logPending = false;
+                              console.refresh();
+                          }
+                      }, 120);
+                  }
+              }
+
+              String logText() {
+                  if (log.isEmpty()) return "Belum ada aktivitas. Tekan GO atau ▶ untuk menjalankan makro.";
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < log.size(); i++) {
+                      if (i > 0) sb.append("\n");
+                      sb.append(log.get(i));
+                  }
+                  return sb.toString();
+              }
+
+              void clearLog() {
+                  log.clear();
+                  console.refresh();
+              }
+
+              void toggleConsole() {
+                  if (console.isOpen()) console.close();
+                  else console.open();
+              }
+
+              // ------------------------------------------------------------------ penanda deteksi
+
+              void applyDebug() {
+                  if (!prefs.getBoolean("dbg_area", false) && !prefs.getBoolean("dbg_hit", false)) removeDebug();
+              }
+
+              private void showMark(int[] area, int[] hit) {
+                  if (mode == M_NONE && !console.isOpen()) return;
+                  if (!prefs.getBoolean("dbg_area", false)) area = null;
+                  if (!prefs.getBoolean("dbg_hit", false)) hit = null;
+                  if (area == null && hit == null) return;
+                  if (debugView == null) {
+                      DebugView v = new DebugView(svc);
+                      WindowManager.LayoutParams p = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                              WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                      | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+                      p.x = 0;
+                      p.y = 0;
+                      if (!add(v, p)) return;
+                      debugView = v;
+                      if (hidden) v.setVisibility(View.INVISIBLE);
+                  }
+                  debugView.add(area, hit);
+              }
+
+              private void removeDebug() {
+                  if (debugView != null) {
+                      debugView.clear();
+                      remove(debugView);
+                      debugView = null;
+                  }
+              }
+
+              /** Dipanggil di utas mesin sebelum tangkapan layar: bersihkan kotak penanda supaya tidak ikut terekam. */
+              private void clearMarksForShot() {
+                  final DebugView v = debugView;
+                  if (v == null || v.empty()) return;
+                  if (Looper.myLooper() == Looper.getMainLooper()) {
+                      v.clear();
+                      return;
+                  }
+                  final CountDownLatch done = new CountDownLatch(1);
+                  main.post(new Runnable() {
+                      @Override
+                      public void run() {
+                          v.clear();
+                          done.countDown();
+                      }
+                  });
+                  try {
+                      done.await(300, TimeUnit.MILLISECONDS);
+                      Thread.sleep(70);
+                  } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
                   }
               }
 
@@ -5587,6 +6147,8 @@ jobs:
                   if (pill != null) pill.setVisibility(v);
                   panel.setHidden(h);
                   picker.setHidden(h);
+                  console.setHidden(h);
+                  if (debugView != null) debugView.setVisibility(v);
                   for (View d : dialogs) d.setVisibility(v);
               }
 
@@ -7202,6 +7764,166 @@ jobs:
               }
           }
           EOF_FILE
+          cat > app/src/main/java/id/makroku/app/ScreenGuard.java <<'EOF_FILE'
+          package id.makroku.app;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.hardware.Sensor;
+          import android.hardware.SensorEvent;
+          import android.hardware.SensorEventListener;
+          import android.hardware.SensorManager;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+
+          /**
+           * "Matikan Layar Otomatis": menutup sensor proximity (atau sensor cahaya) dengan tangan mengunci layar,
+           * dan saat layar mati makro bisa dibiarkan, dihentikan, atau dijeda (pilihan pengguna).
+           * Layar yang dimatikan dengan cara apa pun juga memicu pilihan "Ketika Layar Mati", jadi mematikan layar
+           * selalu bisa dipakai untuk menghentikan makro secara paksa. Semua metode dipanggil dari utas utama.
+           */
+          final class ScreenGuard implements SensorEventListener {
+              static final String K_ON = "ao_on", K_AUTO = "ao_auto", K_SENSOR = "ao_sensor", K_OFF = "ao_off";
+              static final String S_PROX = "prox", S_LIGHT = "light";
+              static final String O_NONE = "none", O_STOP = "stop", O_PAUSE = "pause";
+              /** Berapa lama sensor harus tertutup sebelum layar dimatikan. */
+              private static final long HOLD_MS = 700;
+              private static final float LUX_DARK = 3f;
+
+              private final MacroAccess svc;
+              private final SharedPreferences prefs;
+              private final Handler main = new Handler(Looper.getMainLooper());
+              private SensorManager sm;
+              private boolean listening;
+              private boolean covered;
+              /** Setelah mengunci, sensor harus terbuka dulu sebelum bisa memicu lagi. */
+              private boolean needOpen;
+              private final BroadcastReceiver off = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context c, Intent i) {
+                      onScreenOff();
+                  }
+              };
+              private boolean receiverOn;
+              private final Runnable lock = new Runnable() {
+                  @Override
+                  public void run() {
+                      if (covered && listening) {
+                          needOpen = true;
+                          if (Build.VERSION.SDK_INT >= 28) {
+                              svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
+                          } else {
+                              svc.toast("Mematikan layar otomatis butuh Android 9 ke atas.");
+                          }
+                      }
+                  }
+              };
+
+              ScreenGuard(MacroAccess s) {
+                  svc = s;
+                  prefs = s.getSharedPreferences("makroku", Context.MODE_PRIVATE);
+                  sm = (SensorManager) s.getSystemService(Context.SENSOR_SERVICE);
+                  try {
+                      s.registerReceiver(off, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+                      receiverOn = true;
+                  } catch (RuntimeException e) {
+                      receiverOn = false;
+                  }
+              }
+
+              boolean on() {
+                  return prefs.getBoolean(K_ON, false);
+              }
+
+              boolean auto() {
+                  return prefs.getBoolean(K_AUTO, false);
+              }
+
+              String sensor() {
+                  return prefs.getString(K_SENSOR, S_PROX);
+              }
+
+              String whenOff() {
+                  return prefs.getString(K_OFF, O_STOP);
+              }
+
+              /** Daftarkan atau lepas sensor sesuai pengaturan dan keadaan mesin. */
+              void apply() {
+                  boolean armed = on() || (auto() && svc.engine != null && svc.engine.state() != MacroEngine.IDLE);
+                  if (armed) startSensor();
+                  else stopSensor();
+              }
+
+              private void startSensor() {
+                  stopSensor();
+                  if (sm == null) return;
+                  int type = S_LIGHT.equals(sensor()) ? Sensor.TYPE_LIGHT : Sensor.TYPE_PROXIMITY;
+                  Sensor s = sm.getDefaultSensor(type);
+                  if (s == null) {
+                      svc.toast(type == Sensor.TYPE_LIGHT ? "Perangkat ini tidak punya sensor cahaya." : "Perangkat ini tidak punya sensor proximity.");
+                      return;
+                  }
+                  covered = false;
+                  needOpen = false;
+                  listening = sm.registerListener(this, s, SensorManager.SENSOR_DELAY_NORMAL);
+              }
+
+              private void stopSensor() {
+                  if (sm != null && listening) sm.unregisterListener(this);
+                  listening = false;
+                  covered = false;
+                  main.removeCallbacks(lock);
+              }
+
+              @Override
+              public void onSensorChanged(SensorEvent e) {
+                  boolean c;
+                  if (e.sensor.getType() == Sensor.TYPE_LIGHT) {
+                      c = e.values[0] <= LUX_DARK;
+                  } else {
+                      c = e.values[0] < Math.min(e.sensor.getMaximumRange(), 5f);
+                  }
+                  if (c == covered) return;
+                  covered = c;
+                  main.removeCallbacks(lock);
+                  if (c && !needOpen) main.postDelayed(lock, HOLD_MS);
+                  if (!c) needOpen = false;
+              }
+
+              @Override
+              public void onAccuracyChanged(Sensor sensor, int accuracy) {
+                  // tidak dipakai
+              }
+
+              private void onScreenOff() {
+                  String act = whenOff();
+                  if (svc.engine == null || svc.engine.state() == MacroEngine.IDLE) return;
+                  if (O_STOP.equals(act)) {
+                      svc.engine.stop();
+                      svc.toast("Layar mati: makro dihentikan");
+                  } else if (O_PAUSE.equals(act)) {
+                      svc.engine.pause();
+                  }
+              }
+
+              void destroy() {
+                  stopSensor();
+                  if (receiverOn) {
+                      try {
+                          svc.unregisterReceiver(off);
+                      } catch (RuntimeException e) {
+                          // sudah dilepas
+                      }
+                      receiverOn = false;
+                  }
+              }
+          }
+          EOF_FILE
           cat > app/src/main/java/id/makroku/app/Session.java <<'EOF_FILE'
           package id.makroku.app;
 
@@ -7592,6 +8314,114 @@ jobs:
               }
           }
           EOF_FILE
+          cat > app/src/main/java/id/makroku/app/Tools.java <<'EOF_FILE'
+          package id.makroku.app;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.view.View;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          /** Dialog dari toolbar melayang: pengaturan tampilan deteksi (gir) dan Matikan Layar Otomatis (alat). */
+          final class Tools {
+              private Tools() {
+              }
+
+              /** Ikon gir: opsi menampilkan lokasi deteksi dan hasil deteksi di layar. */
+              static void detection(final Overlay ov) {
+                  Context c = ov.svc;
+                  final SharedPreferences p = ov.prefs();
+                  LinearLayout box = UI.vbox(c);
+                  box.addView(Wid.check(c, "Tampilkan Lokasi Deteksi", p.getBoolean("dbg_area", false), new Forms.Cb<Boolean>() {
+                      @Override
+                      public void run(Boolean v) {
+                          p.edit().putBoolean("dbg_area", v).apply();
+                          ov.applyDebug();
+                      }
+                  }));
+                  box.addView(Wid.check(c, "Tampilkan Deteksi yang Berhasil", p.getBoolean("dbg_hit", false), new Forms.Cb<Boolean>() {
+                      @Override
+                      public void run(Boolean v) {
+                          p.edit().putBoolean("dbg_hit", v).apply();
+                          ov.applyDebug();
+                      }
+                  }));
+                  TextView note = UI.tv(c, "Kotak biru = area yang dipindai, kotak hijau = objek yang ketemu. Muncul sesaat setiap kali deteksi berjalan. "
+                          + "Matikan setelah selesai menyunting karena kotak ikut terekam dalam tangkapan layar.", 12, UI.MUTED);
+                  note.setPadding(UI.dp(c, 4), UI.dp(c, 8), 0, 0);
+                  box.addView(note);
+                  new Dlg(ov.env).title("Pengaturan").body(box).done("Tutup", null).show();
+              }
+
+              /** Ikon alat: Matikan Layar Otomatis. */
+              static void screen(final Overlay ov) {
+                  final Context c = ov.svc;
+                  final SharedPreferences p = ov.prefs();
+                  final ScreenGuard g = ov.svc.guard;
+                  LinearLayout box = UI.vbox(c);
+
+                  LinearLayout top = UI.hbox(c);
+                  TextView title = UI.tv(c, "Matikan Layar Otomatis", 15, UI.TEXT);
+                  title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  top.addView(title);
+                  top.addView(Wid.toggle(c, p.getBoolean(ScreenGuard.K_ON, false), new Forms.Cb<Boolean>() {
+                      @Override
+                      public void run(Boolean v) {
+                          p.edit().putBoolean(ScreenGuard.K_ON, v).apply();
+                          if (g != null) g.apply();
+                      }
+                  }));
+                  top.addView(new View(c), UI.lpw(1));
+                  top.addView(Wid.check(c, "Otomatis Aktif", p.getBoolean(ScreenGuard.K_AUTO, false), new Forms.Cb<Boolean>() {
+                      @Override
+                      public void run(Boolean v) {
+                          p.edit().putBoolean(ScreenGuard.K_AUTO, v).apply();
+                          if (g != null) g.apply();
+                      }
+                  }));
+                  box.addView(top);
+
+                  final String[] sensors = {ScreenGuard.S_PROX, ScreenGuard.S_LIGHT};
+                  int ss = ScreenGuard.S_LIGHT.equals(p.getString(ScreenGuard.K_SENSOR, ScreenGuard.S_PROX)) ? 1 : 0;
+                  box.addView(Wid.radios(c, new String[]{"Sensor Proximity", "Sensor Cahaya"}, ss, new UI.IntCb() {
+                      @Override
+                      public void run(int i) {
+                          p.edit().putString(ScreenGuard.K_SENSOR, sensors[i]).apply();
+                          if (g != null) g.apply();
+                      }
+                  }));
+                  box.addView(UI.textBtn(c, "Apa ini?", UI.PURPLE, new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          Dlg.alert(ov.env, "Matikan Layar Otomatis",
+                                  "Saat aktif, tutup sensor proximity (dekat kamera depan) atau sensor cahaya dengan tangan sekitar satu detik, "
+                                          + "dan layar akan dimatikan otomatis. Berguna untuk menghemat baterai atau menghentikan makro tanpa menyentuh layar.\n\n"
+                                          + "Otomatis Aktif: fitur menyala sendiri saat makro mulai berjalan dan mati saat makro selesai.\n\n"
+                                          + "Ketika Layar Mati: pilih apa yang terjadi pada makro bila layar mati, baik oleh fitur ini maupun karena tombol daya. "
+                                          + "Menekan tombol daya selalu bisa dipakai untuk menghentikan makro secara paksa bila dipilih Hentikan Makro.\n\n"
+                                          + "Catatan: pada banyak perangkat, gestur dan tangkapan layar tidak berfungsi saat layar terkunci, "
+                                          + "jadi biasanya lebih tepat memilih Hentikan Makro atau Jeda Makro. Mengunci layar otomatis butuh Android 9 ke atas.");
+                      }
+                  }));
+                  TextView h = UI.tv(c, "Ketika Layar Mati", 15, UI.TEXT);
+                  h.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  h.setPadding(0, UI.dp(c, 8), 0, UI.dp(c, 2));
+                  box.addView(h);
+                  final String[] offs = {ScreenGuard.O_NONE, ScreenGuard.O_STOP, ScreenGuard.O_PAUSE};
+                  String cur = p.getString(ScreenGuard.K_OFF, ScreenGuard.O_STOP);
+                  int os = 1;
+                  for (int i = 0; i < offs.length; i++) if (offs[i].equals(cur)) os = i;
+                  box.addView(Wid.radios(c, new String[]{"Tidak melakukan apa-apa", "Hentikan Makro", "Jeda Makro"}, os, new UI.IntCb() {
+                      @Override
+                      public void run(int i) {
+                          p.edit().putString(ScreenGuard.K_OFF, offs[i]).apply();
+                      }
+                  }));
+                  new Dlg(ov.env).title("Alat").body(box).done("Tutup", null).show();
+              }
+          }
+          EOF_FILE
           cat > app/src/main/java/id/makroku/app/UI.java <<'EOF_FILE'
           package id.makroku.app;
 
@@ -7825,12 +8655,34 @@ jobs:
 
               private static final HashMap<String, Tpl> cache = new HashMap<String, Tpl>();
 
+              /** Penerima penanda deteksi (untuk "Tampilkan Lokasi Deteksi"): area pencarian dan, bila ketemu, kotak hasil {kiri, atas, kanan, bawah}. */
+              interface Marker {
+                  void mark(int[] area, int[] hit);
+              }
+
+              static volatile Marker marker;
+              /** Dipanggil (di utas mesin) tepat sebelum menangkap layar, mis. untuk menghapus kotak penanda dari tangkapan. */
+              static volatile Runnable beforeShot;
+
+              private static void report(int[] searchArea, int[] hit) {
+                  Marker m = marker;
+                  if (m != null) m.mark(searchArea, hit);
+              }
+
               /** Hapus cache templat (dipanggil bila gambar templat diganti atau dipangkas). */
               static synchronized void clearCache() {
                   cache.clear();
               }
 
               static Bitmap shot() {
+                  Runnable pre = beforeShot;
+                  if (pre != null) {
+                      try {
+                          pre.run();
+                      } catch (RuntimeException e) {
+                          // penanda hanya bantuan visual
+                      }
+                  }
                   Bitmap b = CaptureService.capture();
                   if (b == null) {
                       throw new MacroError("Izin tangkapan layar belum diberikan. Buka tombol ⚡ di Makroku lalu berikan izin.");
@@ -7872,6 +8724,7 @@ jobs:
                   Bitmap s = shot();
                   int[] r = clamp(area, s.getWidth(), s.getHeight());
                   int rw = r[2] - r[0], rh = r[3] - r[1];
+                  report(r, null);
                   if (t.w > rw || t.h > rh) return 0;
                   int[] px = new int[rw * rh];
                   s.getPixels(px, 0, rw, r[0], r[1], rw, rh);
@@ -7884,12 +8737,19 @@ jobs:
                   Bitmap s = shot();
                   int[] r = clamp(area, s.getWidth(), s.getHeight());
                   int rw = r[2] - r[0], rh = r[3] - r[1];
-                  if (t.w > rw || t.h > rh) return null;
+                  if (t.w > rw || t.h > rh) {
+                      report(r, null);
+                      return null;
+                  }
                   int[] px = new int[rw * rh];
                   s.getPixels(px, 0, rw, r[0], r[1], rw, rh);
                   int[] g = GrayMatcher.toGray(px, px.length);
                   int[] m = GrayMatcher.find(g, rw, rh, t.gray, t.w, t.h, thr);
-                  if (m == null) return null;
+                  if (m == null) {
+                      report(r, null);
+                      return null;
+                  }
+                  report(r, new int[]{r[0] + m[0], r[1] + m[1], r[0] + m[0] + t.w, r[1] + m[1] + t.h});
                   return new int[]{r[0] + m[0] + t.w / 2, r[1] + m[1] + t.h / 2};
               }
 
@@ -7900,7 +8760,11 @@ jobs:
                   int[] px = new int[rw * rh];
                   s.getPixels(px, 0, rw, r[0], r[1], rw, rh);
                   int[] m = GrayMatcher.findColor(px, rw, rh, rgb, tol);
-                  if (m == null) return null;
+                  if (m == null) {
+                      report(r, null);
+                      return null;
+                  }
+                  report(r, new int[]{r[0] + m[0] - 12, r[1] + m[1] - 12, r[0] + m[0] + 12, r[1] + m[1] + 12});
                   return new int[]{r[0] + m[0], r[1] + m[1]};
               }
 
@@ -7912,7 +8776,11 @@ jobs:
                   int[] r = clamp(area, s.getWidth(), s.getHeight());
                   Bitmap crop = Bitmap.createBitmap(s, r[0], r[1], r[2] - r[0], r[3] - r[1]);
                   int[] b = OcrEngine.find(crop, text, exact);
-                  if (b == null) return null;
+                  if (b == null) {
+                      report(r, null);
+                      return null;
+                  }
+                  report(r, new int[]{r[0] + b[0], r[1] + b[1], r[0] + b[2], r[1] + b[3]});
                   return new int[]{r[0] + (b[0] + b[2]) / 2, r[1] + (b[1] + b[3]) / 2};
               }
 
@@ -7923,7 +8791,168 @@ jobs:
                   Bitmap s = shot();
                   int[] r = clamp(area, s.getWidth(), s.getHeight());
                   Bitmap crop = Bitmap.createBitmap(s, r[0], r[1], r[2] - r[0], r[3] - r[1]);
+                  report(r, null);
                   return OcrEngine.count(crop, text, exact);
+              }
+          }
+          EOF_FILE
+          cat > app/src/main/java/id/makroku/app/Wid.java <<'EOF_FILE'
+          package id.makroku.app;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          /** Kontrol kecil bergaya Material yang digambar sendiri: kotak centang, radio, dan sakelar. */
+          final class Wid {
+              static final int TEAL = 0xFF03DAC5;
+              static final int CHECK = 0, RADIO = 1, TOGGLE = 2;
+
+              private Wid() {
+              }
+
+              static final class Mark extends View {
+                  private final int kind;
+                  private boolean on;
+                  private final Paint p = new Paint();
+                  private final Path path = new Path();
+
+                  Mark(Context c, int kind, boolean on) {
+                      super(c);
+                      this.kind = kind;
+                      this.on = on;
+                      p.setAntiAlias(true);
+                  }
+
+                  boolean isOn() {
+                      return on;
+                  }
+
+                  void setOn(boolean v) {
+                      on = v;
+                      invalidate();
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas cv) {
+                      float w = getWidth(), h = getHeight();
+                      float d = getResources().getDisplayMetrics().density;
+                      float cx = w / 2f, cy = h / 2f;
+                      if (kind == TOGGLE) {
+                          p.setStyle(Paint.Style.FILL);
+                          p.setColor(on ? 0x8003DAC5 : 0xFF5A5A5A);
+                          cv.drawRoundRect(cx - 17 * d, cy - 7 * d, cx + 17 * d, cy + 7 * d, 7 * d, 7 * d, p);
+                          p.setColor(on ? TEAL : 0xFFBDBDBD);
+                          cv.drawCircle(on ? cx + 10 * d : cx - 10 * d, cy, 10 * d, p);
+                          return;
+                      }
+                      float r = 10 * d;
+                      if (kind == RADIO) {
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setStrokeWidth(2 * d);
+                          p.setColor(on ? TEAL : 0xFFE0E0E0);
+                          cv.drawCircle(cx, cy, r - d, p);
+                          if (on) {
+                              p.setStyle(Paint.Style.FILL);
+                              cv.drawCircle(cx, cy, r * 0.5f, p);
+                          }
+                          return;
+                      }
+                      // kotak centang
+                      if (on) {
+                          p.setStyle(Paint.Style.FILL);
+                          p.setColor(TEAL);
+                          cv.drawRoundRect(cx - r + d, cy - r + d, cx + r - d, cy + r - d, 3 * d, 3 * d, p);
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setStrokeWidth(2.2f * d);
+                          p.setColor(0xFF121212);
+                          path.reset();
+                          path.moveTo(cx - 5 * d, cy);
+                          path.lineTo(cx - 1.5f * d, cy + 4 * d);
+                          path.lineTo(cx + 5.5f * d, cy - 4 * d);
+                          cv.drawPath(path, p);
+                      } else {
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setStrokeWidth(2 * d);
+                          p.setColor(0xFFE0E0E0);
+                          cv.drawRoundRect(cx - r + d, cy - r + d, cx + r - d, cy + r - d, 3 * d, 3 * d, p);
+                      }
+                  }
+              }
+
+              private static LinearLayout.LayoutParams markLp(Context c, int wDp) {
+                  return UI.lp(UI.dp(c, wDp), UI.dp(c, 28));
+              }
+
+              /** Baris kotak centang: label di kanan kotak. */
+              static View check(Context c, String label, boolean on, final Forms.Cb<Boolean> cb) {
+                  final Mark m = new Mark(c, CHECK, on);
+                  LinearLayout row = UI.hbox(c);
+                  row.setPadding(UI.dp(c, 4), UI.dp(c, 10), UI.dp(c, 8), UI.dp(c, 10));
+                  row.setBackground(UI.ripple(null));
+                  row.setClickable(true);
+                  row.addView(m, markLp(c, 28));
+                  TextView t = UI.tv(c, label, 16, UI.TEXT);
+                  t.setPadding(UI.dp(c, 10), 0, 0, 0);
+                  row.addView(t, UI.lpw(1));
+                  row.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          m.setOn(!m.isOn());
+                          cb.run(m.isOn());
+                      }
+                  });
+                  return row;
+              }
+
+              /** Kelompok radio vertikal; cb dipanggil dengan indeks terpilih. */
+              static LinearLayout radios(Context c, String[] labels, int sel, final UI.IntCb cb) {
+                  final LinearLayout box = UI.vbox(c);
+                  final Mark[] marks = new Mark[labels.length];
+                  for (int i = 0; i < labels.length; i++) {
+                      final int idx = i;
+                      marks[i] = new Mark(c, RADIO, i == sel);
+                      LinearLayout row = UI.hbox(c);
+                      row.setPadding(UI.dp(c, 4), UI.dp(c, 10), UI.dp(c, 8), UI.dp(c, 10));
+                      row.setBackground(UI.ripple(null));
+                      row.setClickable(true);
+                      row.addView(marks[i], markLp(c, 28));
+                      TextView t = UI.tv(c, labels[i], 16, UI.TEXT);
+                      t.setPadding(UI.dp(c, 10), 0, 0, 0);
+                      row.addView(t, UI.lpw(1));
+                      row.setOnClickListener(new View.OnClickListener() {
+                          @Override
+                          public void onClick(View v) {
+                              for (int k = 0; k < marks.length; k++) marks[k].setOn(k == idx);
+                              cb.run(idx);
+                          }
+                      });
+                      box.addView(row);
+                  }
+                  return box;
+              }
+
+              static Mark toggle(Context c, boolean on, final Forms.Cb<Boolean> cb) {
+                  final Mark m = new Mark(c, TOGGLE, on);
+                  m.setClickable(true);
+                  m.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          m.setOn(!m.isOn());
+                          cb.run(m.isOn());
+                      }
+                  });
+                  m.setLayoutParams(UI.lp(UI.dp(c, 44), UI.dp(c, 28)));
+                  return m;
+              }
+
+              static ViewGroup.LayoutParams wrap() {
+                  return new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
               }
           }
           EOF_FILE
@@ -8469,6 +9498,39 @@ jobs:
                               && c.icon.equals("ic.png") && "1".equals(c.vars.get("a")) && c.landscape() == false, "Macro.copy menyalin dalam semua kolom baru");
                       check(m.refLabel(a.id, m.tasks.get(0)).equals("#1") && m.refLabel("zz", null).equals("?"), "refLabel");
                   }
+                  // 10. laporan per tindakan untuk konsol log (Steps): berhasil / dilewati / gagal
+                  {
+                      Fake d = new Fake();
+                      MacroEngine e = new MacroEngine(d);
+                      Macro m = macro();
+                      Task t = m.tasks.get(0);
+                      act(m, t, "CLICK", "x", "1", "y", "2");
+                      Action skip = act(m, t, "CLICK", "x", "3", "y", "4");
+                      cond(skip, "IMAGE", false, "img", "tidak_ada.png");
+                      act(m, t, "NOTIFY", "msg", "halo");
+                      final java.util.List<String> got = new java.util.ArrayList<String>();
+                      e.steps = new MacroEngine.Steps() {
+                          public void onStep(Macro mm, Task tt, int idx, Action a, int outcome) {
+                              got.add(idx + ":" + a.type + ":" + outcome + ":" + ActionType.of(a.type).title(mm, tt, a));
+                          }
+                      };
+                      runAndWait(e, m);
+                      check(got.size() == 3 && got.get(0).startsWith("0:CLICK:1:Klik [1, 2]") && got.get(1).startsWith("1:CLICK:0:")
+                              && got.get(2).equals("2:NOTIFY:1:Pesan [halo]"), "Steps melaporkan hasil tiap tindakan: " + got);
+                      // pelapor yang melempar kesalahan tidak boleh menghentikan makro
+                      Fake d2 = new Fake();
+                      MacroEngine e2 = new MacroEngine(d2);
+                      e2.steps = new MacroEngine.Steps() {
+                          public void onStep(Macro mm, Task tt, int idx, Action a, int outcome) {
+                              throw new IllegalStateException("uji");
+                          }
+                      };
+                      Macro m2 = macro();
+                      act(m2, m2.tasks.get(0), "CLICK", "x", "5", "y", "6");
+                      act(m2, m2.tasks.get(0), "CLICK", "x", "7", "y", "8");
+                      runAndWait(e2, m2);
+                      check(d2.dump().equals("[click 5,6, click 7,8]"), "pelapor Steps yang error tidak menghentikan makro: " + d2.dump());
+                  }
               }
 
               public static void main(String[] args) throws Exception {
@@ -8541,7 +9603,7 @@ jobs:
         run: |
           set -e
           mkdir -p /tmp/jt
-          javac -d /tmp/jt app/src/main/java/id/makroku/app/Cond.java app/src/main/java/id/makroku/app/CondGroup.java app/src/main/java/id/makroku/app/Scale.java app/src/main/java/id/makroku/app/Action.java app/src/main/java/id/makroku/app/Task.java app/src/main/java/id/makroku/app/Macro.java app/src/main/java/id/makroku/app/MacroError.java app/src/main/java/id/makroku/app/Device.java app/src/main/java/id/makroku/app/MacroEngine.java app/src/main/java/id/makroku/app/GrayMatcher.java jtest/id/makroku/app/CoreTest.java
+          javac -d /tmp/jt app/src/main/java/id/makroku/app/Cond.java app/src/main/java/id/makroku/app/CondGroup.java app/src/main/java/id/makroku/app/Scale.java app/src/main/java/id/makroku/app/Action.java app/src/main/java/id/makroku/app/Task.java app/src/main/java/id/makroku/app/Macro.java app/src/main/java/id/makroku/app/MacroError.java app/src/main/java/id/makroku/app/Device.java app/src/main/java/id/makroku/app/MacroEngine.java app/src/main/java/id/makroku/app/GrayMatcher.java app/src/main/java/id/makroku/app/ActionType.java app/src/main/java/id/makroku/app/CondType.java app/src/main/java/id/makroku/app/Field.java jtest/id/makroku/app/CoreTest.java
           java -cp /tmp/jt id.makroku.app.CoreTest
 
       - uses: gradle/actions/setup-gradle@v4
